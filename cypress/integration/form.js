@@ -55,6 +55,133 @@ context("Form", () => {
 		cy.get(".list-row").should("contain", "this is a test todo");
 	});
 
+	it("falls back to the document name for unavailable Form Sidebar titles", () => {
+		const template_path = "frappe/public/js/frappe/form/templates/form_sidebar.html";
+		const document_name = "FORM-SIDEBAR-TEST-0001";
+		const primary_selector = ".sidebar-meta-details .form-details.form-title-text > span";
+		const secondary_selector =
+			".sidebar-meta-details .form-name-container.form-name-copy > span";
+
+		cy.readFile(template_path).then((template) => {
+			return cy.window().then((win) => {
+				const { frappe } = win;
+
+				return Promise.all([
+					frappe.model.with_doctype("Contact"),
+					frappe.model.with_doctype("Role"),
+				]).then(() => {
+					const render_sidebar = ({
+						doctype = "Contact",
+						name = document_name,
+						set_title = true,
+						title,
+					}) => {
+						const doc = { doctype, name };
+						const meta = frappe.get_meta(doctype);
+
+						if (set_title && meta.title_field) {
+							doc[meta.title_field] = title;
+						}
+
+						const frm = {
+							doc,
+							meta,
+							get_title: () => frappe.model.get_doc_title(doc),
+						};
+						const raw_title = frm.get_title();
+						const rendered = frappe.render(template, {
+							doctype,
+							frm,
+							can_write: false,
+							image_field: meta.image_field ?? false,
+						});
+						const sidebar = new win.DOMParser().parseFromString(rendered, "text/html");
+
+						return { sidebar: sidebar.body, raw_title };
+					};
+
+					const expect_sidebar_title = (
+						sidebar,
+						primary,
+						secondary = null,
+						message = "sidebar title"
+					) => {
+						const details = sidebar.querySelector(".sidebar-meta-details");
+						const primary_element = details?.querySelector(primary_selector);
+						const secondary_elements = details?.querySelectorAll(secondary_selector);
+
+						expect(details, message).not.to.equal(null);
+						expect(primary_element, message).not.to.equal(null);
+						expect(primary_element.textContent, message).to.equal(primary);
+						expect(primary_element.parentElement.dataset.copy, message).to.equal(
+							primary
+						);
+
+						if (secondary === null) {
+							expect(secondary_elements.length, message).to.equal(0);
+						} else {
+							expect(secondary_elements.length, message).to.equal(1);
+							expect(secondary_elements[0].textContent, message).to.equal(secondary);
+						}
+
+						expect(details.innerHTML, message).not.to.contain("undefined");
+						expect(details.innerHTML, message).not.to.contain("null");
+					};
+
+					const fallback_cases = [
+						["absent", { set_title: false }, undefined],
+						["undefined", { title: undefined }, undefined],
+						["null", { title: null }, null],
+						["empty", { title: "" }, ""],
+						["whitespace", { title: " \t " }, " \t "],
+					];
+
+					for (const [label, options, expected_raw_title] of fallback_cases) {
+						const { sidebar, raw_title } = render_sidebar(options);
+						expect(raw_title, label).to.equal(expected_raw_title);
+						expect_sidebar_title(sidebar, document_name, null, label);
+					}
+
+					const populated_title = "Configured Sidebar Title";
+					const populated = render_sidebar({ title: populated_title });
+					expect(populated.raw_title).to.equal(populated_title);
+					expect_sidebar_title(populated.sidebar, populated_title, document_name);
+
+					expect(frappe.get_meta("Role").title_field).not.to.be.ok;
+					const without_title_field = render_sidebar({
+						doctype: "Role",
+						name: "System Manager",
+						set_title: false,
+					});
+					expect(without_title_field.raw_title).to.equal("System Manager");
+					expect_sidebar_title(without_title_field.sidebar, "System Manager");
+
+					const new_document_name = "new-contact-c2-2c";
+					const new_document = render_sidebar({
+						name: new_document_name,
+						set_title: false,
+					});
+					const expected_new_title = win.__("New {0}", [win.__("Contact")]);
+					expect(new_document.raw_title).to.equal(expected_new_title);
+					expect_sidebar_title(
+						new_document.sidebar,
+						expected_new_title,
+						new_document_name
+					);
+				});
+			});
+		});
+
+		cy.new_form("ToDo");
+		cy.window()
+			.its("cur_frm")
+			.then((frm) => {
+				expect(frm.is_new()).to.be.ok;
+				expect(frm.get_title()).not.to.equal(frm.doc.name);
+			});
+		cy.get(".layout-side-section.right > .form-sidebar").should("not.be.visible");
+	});
+
 	it("navigates between documents with child table list filters applied", () => {
 		cy.visit("/desk/contact");
 
